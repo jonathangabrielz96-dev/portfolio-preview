@@ -10,7 +10,7 @@ async function unlock(name, cache) {
 function piece(name) { let p = near.get(name); near.delete(name); p ||= unlock(name, "default").catch(e => { near.delete(name); throw e; }); near.set(name, p); if (near.size > 40) near.delete(near.keys().next().value); return p; }
 const newest = async () => { list = JSON.parse(new TextDecoder().decode(await unlock("list", "no-cache"))); };
 async function answer(request, path) {
-  const f = list.files[path]; if (!f) return new Response("", { status: 404 }); const headers = { "Content-Type": f.type, "Accept-Ranges": "bytes" }, asked = !f.zip && /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("range") || "");
+  const f = list.files[path]; if (!f) return request.mode === "navigate" ? Response.redirect(SITE) : new Response("", { status: 404 }); const headers = { "Content-Type": f.type, "Accept-Ranges": "bytes" }, asked = !f.zip && /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("range") || "");
   if (asked) {                               // a film is asked for in stretches: one piece at a time
     const from = +asked[1], n = Math.floor(from / list.piece); if (from >= f.size) return new Response("", { status: 416, headers: { "Content-Range": "bytes */" + f.size } });
     const p = await piece(f.pieces[n]), to = Math.min(asked[2] ? +asked[2] : 1 / 0, n * list.piece + p.length - 1), b = p.slice(from - n * list.piece, to - n * list.piece + 1); return new Response(b, { status: 206, headers: { ...headers, "Content-Range": "bytes " + from + "-" + to + "/" + f.size, "Content-Length": String(b.length) } });
