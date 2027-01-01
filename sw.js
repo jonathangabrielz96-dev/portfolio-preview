@@ -9,18 +9,20 @@ async function unlock(name, cache) {
 }
 function piece(name) { let p = near.get(name); near.delete(name); p ||= unlock(name, "default").catch(e => { near.delete(name); throw e; }); near.set(name, p); if (near.size > 40) near.delete(near.keys().next().value); return p; }
 const newest = async () => { list = JSON.parse(new TextDecoder().decode(await unlock("list", "no-cache"))); };
-async function answer(request, path) {
+async function answer(request, path, waits) {
   const f = list.files[path]; if (!f) return request.mode === "navigate" ? Response.redirect(SITE) : new Response("", { status: 404 }); const headers = { "Content-Type": f.type, "Accept-Ranges": "bytes" }, asked = !f.zip && /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("range") || "");
-  if (asked) {                               // a film is asked for in stretches: one piece at a time
-    const from = +asked[1], n = Math.floor(from / list.piece); if (from >= f.size) return new Response("", { status: 416, headers: { "Content-Range": "bytes */" + f.size } });
-    const p = await piece(f.pieces[n]), to = Math.min(asked[2] ? +asked[2] : 1 / 0, n * list.piece + p.length - 1), b = p.slice(from - n * list.piece, to - n * list.piece + 1); return new Response(b, { status: 206, headers: { ...headers, "Content-Range": "bytes " + from + "-" + to + "/" + f.size, "Content-Length": String(b.length) } });
+  if (asked) {                               // a film is asked for in stretches. Whoever names no end gets one piece and asks again: Chrome, Firefox. Whoever names one gets exactly that, piece after piece: Safari
+    const from = +asked[1], last = n => Math.min(f.size, (n + 1) * list.piece) - 1, of = a => Math.floor(a / list.piece), part = async (a, z) => (await piece(f.pieces[of(a)])).slice(a - of(a) * list.piece, z - of(a) * list.piece + 1); if (from >= f.size) return new Response("", { status: 416, headers: { "Content-Range": "bytes */" + f.size } });
+    const to = asked[2] ? Math.min(+asked[2], f.size - 1) : last(of(from)); let body, at = from, done;
+    if (to <= last(of(from))) body = await part(from, to); else { waits(new Promise(r => { done = r; })); body = new ReadableStream({ async pull(c) { try { const z = Math.min(to, last(of(at))); c.enqueue(await part(at, z)); at = z + 1; if (at > to) { c.close(); done(); } } catch (e) { c.error(e); done(); } }, cancel() { done(); } }, { highWaterMark: 1 }); }
+    return new Response(body, { status: 206, headers: { ...headers, "Content-Range": "bytes " + from + "-" + to + "/" + f.size, "Content-Length": String(to - from + 1) } });
   }
   const body = new Blob(await Promise.all(f.pieces.map(piece))); return new Response(f.zip ? body.stream().pipeThrough(new DecompressionStream("gzip")) : body, { headers });
 }
 self.addEventListener("fetch", e => {
   const { origin, pathname } = new URL(e.request.url); if (origin !== self.location.origin || !pathname.startsWith(SITE)) return; const path = decodeURIComponent(pathname.slice(SITE.length)) || "index.html";
   e.respondWith((async () => {
-    try { if (!list || e.request.mode === "navigate") await newest(); return await answer(e.request, path); }
-    catch { try { await newest(); return await answer(e.request, path); } catch { return e.request.mode === "navigate" ? Response.redirect(BASE) : new Response("", { status: 503 }); } }          // a piece that is gone: the site has changed since
+    try { if (!list || e.request.mode === "navigate") await newest(); return await answer(e.request, path, p => e.waitUntil(p)); }
+    catch { try { await newest(); return await answer(e.request, path, p => e.waitUntil(p)); } catch { return e.request.mode === "navigate" ? Response.redirect(BASE) : new Response("", { status: 503 }); } }          // a piece that is gone: the site has changed since
   })());
 });
